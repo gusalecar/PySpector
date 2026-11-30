@@ -1200,6 +1200,98 @@ def watch_command(
 
 
 # Add commands to the CLI group
+@click.command("verify")
+@click.argument("project", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--report", type=click.Path(exists=True, path_type=Path),
+              help="Verify this existing `scan -f json` report instead of rescanning PROJECT.")
+@click.option("--runtime", type=click.Choice(["local", "docker"]), default="local",
+              show_default=True, help="Where to run the target. `local` requires a disposable sandbox.")
+@click.option("--python-bin", default=sys.executable, show_default=False,
+              help="Interpreter used to launch the target app (default: the current one).")
+@click.option("-o", "--output", type=click.Path(path_type=Path),
+              help="Write the verification report JSON here (default: stdout).")
+@click.option("--all", "include_all", is_flag=True,
+              help="Include skipped/non-routed findings in the report.")
+@click.option("-s", "--severity", default="LOW",
+              type=click.Choice(["LOW", "MEDIUM", "HIGH", "CRITICAL"], case_sensitive=False))
+@click.option("--ai", is_flag=True, help="Include AI-specific rules when (re)scanning.")
+@click.option("--debug", is_flag=True)
+def verify_command(project, report, runtime, python_bin, output, include_all, severity, ai, debug):
+    """Dynamically PROVE findings by exploiting the running target.
+
+    Starts PROJECT's web app in a disposable sandbox, drives attacker input to
+    each candidate sink, and reports only the findings an oracle confirmed as
+    truly exploitable (plus a same-route negative control).
+    """
+    from .verify.finding import load_findings
+    from .verify.runner import outcomes_to_report, verify_findings
+
+    if report is not None:
+        report_obj = json.loads(report.read_text())
+    else:
+        issues = _scan_to_issues(project, None, severity, ai, debug=debug)
+        report_obj = json.loads(Reporter(issues, "json").to_json())
+
+    findings = load_findings(report_obj)
+    outcomes = verify_findings(
+        findings, project, python_bin=python_bin, runtime=runtime,
+        only_verifiable=not include_all,
+    )
+    rendered = json.dumps(outcomes_to_report(outcomes), indent=2)
+    if output:
+        output.write_text(rendered)
+        click.echo(f"[+] Verification report written to {output}")
+    else:
+        _write_stdout(rendered)
+    verified = sum(1 for o in outcomes if o.is_verified)
+    if verified:
+        raise SystemExit(1)
+
+
+@click.command("online")
+@click.option("--preflight", is_flag=True, help="Check tools/accounts and exit (0 ready, 1 not).")
+@click.option("--corpus", default=".pyspector/fix-recipes", show_default=True,
+              help="Fix-recipe corpus root.")
+@click.option("--evolve-root", type=click.Path(path_type=Path),
+              help="Git repo to commit promoted recipes into (enables evolve).")
+@click.option("--severity", default="HIGH", type=click.Choice(["LOW", "MEDIUM", "HIGH", "CRITICAL"]))
+@click.option("--days", type=int, default=1, show_default=True, help="Discover repos pushed in the last N days.")
+@click.option("--limit", type=int, default=50, show_default=True, help="Max repositories this pass.")
+@click.option("--peer-review", is_flag=True, help="Require Claude peer approval before publishing.")
+@click.option("--no-contact-gate", is_flag=True, help="Do not skip repos lacking a contact channel.")
+@click.option("--no-sync", is_flag=True, help="Shadow mode: verify and fix but do not upload to Satori.")
+@click.option("--push-recipes", is_flag=True, help="Push promoted recipes as a release.")
+def online_command(preflight, corpus, evolve_root, severity, days, limit,
+                   peer_review, no_contact_gate, no_sync, push_recipes):
+    """Autonomous verified-only research over public Python repositories.
+
+    Discovers repos, scans, DYNAMICALLY PROVES findings, attempts a proven fix,
+    optionally gates on peer review, privately reports confirmed exploits to
+    Satori, and promotes the fix recipes it learns.
+    """
+    from .online.controller import OnlineOptions, run_pass
+    from .online.preflight import run_preflight
+
+    if preflight:
+        pf = run_preflight(need_satori=not no_sync)
+        _write_stdout(pf.render())
+        raise SystemExit(0 if pf.ready else 1)
+
+    opts = OnlineOptions(
+        corpus_root=Path(corpus),
+        evolve_root=evolve_root,
+        severity=severity, days=days, limit=limit,
+        require_peer_review=peer_review,
+        require_contact_channel=not no_contact_gate,
+        sync_to_satori=not no_sync,
+        push_recipes=push_recipes,
+    )
+    summary = run_pass(opts)
+    _write_stdout(json.dumps(summary, indent=2))
+
+
 cli.add_command(run_scan_command, name="scan")
 cli.add_command(triage_command,   name="triage")
 cli.add_command(watch_command,    name="watch")
+cli.add_command(verify_command,   name="verify")
+cli.add_command(online_command,   name="online")
