@@ -27,6 +27,9 @@ class AstEncoder(json.JSONEncoder):
                 "node_type": node.__class__.__name__,
                 "lineno": getattr(node, "lineno", -1),
                 "col_offset": getattr(node, "col_offset", -1),
+                # end_lineno lets the Rust core map a finding to its enclosing
+                # route handler's line span (for dynamic-verification routing).
+                "end_lineno": getattr(node, "end_lineno", -1),
             }
             child_nodes: Dict[str, Any] = {}
             simple_fields: Dict[str, Any] = {}

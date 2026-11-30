@@ -34,6 +34,29 @@ pub struct Issue {
     /// cross-rule dedup and downstream SARIF/JSON output.
     #[pyo3(get)]
     pub cwe: Option<String>,
+
+    // ── Dynamic-verification routing metadata ────────────────────────────────
+    // These fields are empty for findings that are not reachable from a web
+    // entry point. When populated, they let the dynamic verifier build a
+    // concrete HTTP request that drives attacker input to this sink.
+    /// HTTP methods the enclosing handler accepts, e.g. ["GET", "POST"].
+    /// Empty when the sink is not inside a recognized route handler.
+    #[pyo3(get)]
+    pub route_methods: Vec<String>,
+    /// Route path template of the enclosing handler, e.g. "/user/<name>" or
+    /// "/items/{item_id}". None when no route decorator was found.
+    #[pyo3(get)]
+    pub route_path: Option<String>,
+    /// Which framework the route was recognized as ("flask", "fastapi", ...).
+    #[pyo3(get)]
+    pub route_framework: Option<String>,
+    /// Names of the handler parameters that carry attacker-controlled input
+    /// (path/query parameters bound by the framework). Candidate injection points.
+    #[pyo3(get)]
+    pub entry_params: Vec<String>,
+    /// Line of the enclosing handler's `def`, so the verifier can re-read it.
+    #[pyo3(get)]
+    pub handler_line: Option<usize>,
 }
 
 // This new block exposes methods to Python
@@ -62,6 +85,11 @@ impl Issue {
             confidence,
             remediation,
             cwe,
+            route_methods: Vec::new(),
+            route_path: None,
+            route_framework: None,
+            entry_params: Vec::new(),
+            handler_line: None,
         }
     }
 

@@ -36,7 +36,7 @@ from ._parallel import parallel_map
 
 # v1 used pickle (security risk); v2 uses JSON + base64;
 # v3: the AST JSON no longer contains expr_context (Load/Store/Del) nodes
-CACHE_VERSION = 3
+CACHE_VERSION = 4  # bumped: AST JSON now carries end_lineno (route-span mapping)
 _ZLIB_LEVEL = 3          # favour speed over ratio for ephemeral cache data
 MAX_L1_ENTRIES: int = 512
 
@@ -129,7 +129,7 @@ def _assemble_module_json(
     ch_json = "{" + ", ".join(ch_items) + "}"
     fi_json = "{" + ", ".join(fi_items) + "}"
     return (
-        '{"node_type": "Module", "lineno": -1, "col_offset": -1, '
+        '{"node_type": "Module", "lineno": -1, "col_offset": -1, "end_lineno": -1, '
         '"children": ' + ch_json + ', '
         '"fields": ' + fi_json + "}"
     )

@@ -135,22 +135,50 @@ class Reporter:
     def to_json(self) -> str:
         report = {
             "summary": {"issue_count": len(self.issues)},
-            "issues": [
-                {
-                    "rule_id": issue.rule_id,
-                    "cwe": issue.cwe,
-                    "description": issue.description,
-                    "file_path": issue.file_path,
-                    "line_number": issue.line_number,
-                    "code": issue.code,
-                    "severity": str(issue.severity).split(".")[-1],
-                    "remediation": issue.remediation,
-                }
-                for issue in self.issues
-            ],
+            "issues": [self._issue_to_dict(issue) for issue in self.issues],
         }
 
         return json.dumps(report, indent=2)
+
+    @staticmethod
+    def _issue_to_dict(issue) -> dict:
+        """Serialize one issue, including the dynamic-verification routing
+        metadata when the sink is reachable from a recognized web entry point.
+
+        The routing block (methods/path/framework/entry_params/handler_line) and
+        the stable fingerprint are what ``pyspector verify`` consumes to build a
+        concrete request to the vulnerable endpoint and to correlate the proven
+        exploit back to this static finding.
+        """
+        data = {
+            "rule_id": issue.rule_id,
+            "cwe": issue.cwe,
+            "description": issue.description,
+            "file_path": issue.file_path,
+            "line_number": issue.line_number,
+            "code": issue.code,
+            "severity": str(issue.severity).split(".")[-1],
+            "remediation": issue.remediation,
+        }
+        # Stable SHA-1 fingerprint — present whenever the Rust core exposes it.
+        get_fp = getattr(issue, "get_fingerprint", None)
+        if callable(get_fp):
+            data["fingerprint"] = get_fp()
+        # Routing metadata is optional (older cores don't expose it); only emit
+        # a `route` block when a path template was actually recovered.
+        route_methods = list(getattr(issue, "route_methods", []) or [])
+        route_path = getattr(issue, "route_path", None)
+        entry_params = list(getattr(issue, "entry_params", []) or [])
+        handler_line = getattr(issue, "handler_line", None)
+        if route_path or route_methods or entry_params:
+            data["route"] = {
+                "methods": route_methods or ["GET"],
+                "path": route_path,
+                "framework": getattr(issue, "route_framework", None),
+                "entry_params": entry_params,
+                "handler_line": handler_line,
+            }
+        return data
 
     # ------------------------------------------------------------------ #
     #  SARIF                                                             #

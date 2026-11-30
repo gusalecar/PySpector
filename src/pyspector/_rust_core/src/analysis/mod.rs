@@ -156,7 +156,44 @@ pub fn run_analysis(mut context: AnalysisContext) -> Vec<Issue> {
     } else {
         vprintln!("[*] Total issues after deduplication: {}", issues.len());
     }
+
+    // Stamp dynamic-verification routing metadata onto every finding, from any
+    // analyzer, by mapping its line to the enclosing route handler's span.
+    stamp_routes(&mut issues, context.py_files);
     issues
+}
+
+/// Attach route metadata (method/path/entry params/handler line) to each issue
+/// that falls inside a recognized route handler, so the dynamic verifier can
+/// build a request to the vulnerable endpoint. Findings outside any handler keep
+/// the empty defaults set by `Issue::new`.
+fn stamp_routes(issues: &mut [Issue], py_files: &[PythonFile]) {
+    use taint_analysis::{collect_handlers, handler_for_line};
+
+    // Per-file handler spans, built once.
+    let mut handlers_by_file: HashMap<&str, Vec<_>> = HashMap::new();
+    for pf in py_files {
+        if let Some(ast) = &pf.ast {
+            let spans = collect_handlers(ast);
+            if !spans.is_empty() {
+                handlers_by_file.insert(pf.file_path.as_str(), spans);
+            }
+        }
+    }
+    if handlers_by_file.is_empty() {
+        return;
+    }
+    for issue in issues.iter_mut() {
+        if let Some(spans) = handlers_by_file.get(issue.file_path.as_str()) {
+            if let Some(h) = handler_for_line(spans, issue.line_number) {
+                issue.route_methods = h.methods.clone();
+                issue.route_path = h.path.clone();
+                issue.route_framework = h.framework.clone();
+                issue.entry_params = h.entry_params.clone();
+                issue.handler_line = Some(h.handler_line);
+            }
+        }
+    }
 }
 
 /// Either a precompiled glob pattern or a plain substring, decided once at

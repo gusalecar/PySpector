@@ -682,6 +682,9 @@ fn analyze_function_taint(
         }
     }
 
+    // Routing metadata is stamped uniformly for every analyzer's findings in a
+    // post-pass in `run_analysis` (see `stamp_routes`), so it is not attached
+    // here.
     (summary, call_site_taints, class_attr_taints, issues)
 }
 
@@ -1897,6 +1900,148 @@ fn extract_cli_tainted_params(func_node: &AstNode) -> EntryPointParams {
     }
 
     result
+}
+
+/// Route metadata recovered from a handler's decorators. Unlike
+/// `extract_cli_tainted_params` (which only needs the decorator *name* to seed
+/// taint), this recovers the HTTP method(s) and the path template so the dynamic
+/// verifier can build a concrete request to the vulnerable endpoint.
+#[derive(Debug, Clone, Default)]
+pub struct RouteInfo {
+    pub methods: Vec<String>,
+    pub path: Option<String>,
+    pub framework: Option<String>,
+}
+
+/// The string value of a `Constant` AST node, if it is a string literal.
+fn const_str_value(node: &AstNode) -> Option<String> {
+    if node.node_type != "Constant" {
+        return None;
+    }
+    node.fields
+        .get("value")
+        .and_then(|v| v.as_ref())
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+/// Parse `methods=["GET", "POST"]` off a Flask-style route decorator Call node.
+fn route_methods_kw(decorator: &AstNode) -> Option<Vec<String>> {
+    let keywords = decorator.children.get("keywords")?;
+    for kw in keywords {
+        let arg = kw.fields.get("arg").and_then(|v| v.as_ref()).and_then(|v| v.as_str());
+        if arg != Some("methods") {
+            continue;
+        }
+        let list = kw.children.get("value").and_then(|v| v.get(0))?;
+        let elts = list.children.get("elts")?;
+        let methods: Vec<String> = elts
+            .iter()
+            .filter_map(const_str_value)
+            .map(|m| m.to_uppercase())
+            .collect();
+        if !methods.is_empty() {
+            return Some(methods);
+        }
+    }
+    None
+}
+
+/// Recover HTTP method(s) + path template from a handler's route decorators.
+///
+/// Handles the two decorator shapes that carry a path:
+///   * Flask / Bottle: `@app.route("/p", methods=["GET","POST"])`, `add_url_rule`
+///   * FastAPI / Flask 2.x / Starlette: `@app.get("/p")`, `@router.post("/p")`
+///
+/// Django URLconf routing lives in `urls.py` (not a decorator) and is resolved
+/// separately by the verifier; it is intentionally not handled here.
+pub fn extract_route(func_node: &AstNode) -> Option<RouteInfo> {
+    const METHOD_ATTRS: &[&str] = &["get", "post", "put", "delete", "patch", "head", "options"];
+    let decorator_list = func_node.children.get("decorator_list")?;
+    for decorator in decorator_list {
+        // Only a Call decorator (`@app.route(...)`) carries a path argument.
+        if decorator.node_type != "Call" {
+            continue;
+        }
+        let func = match decorator.children.get("func").and_then(|v| v.get(0)) {
+            Some(f) => f,
+            None => continue,
+        };
+        let attr = func
+            .fields
+            .get("attr")
+            .and_then(|v| v.as_ref())
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let args = decorator.children.get("args").map(|v| v.as_slice()).unwrap_or(&[]);
+        let path = args.iter().find_map(const_str_value);
+
+        if attr == "route" || attr == "add_url_rule" {
+            let methods = route_methods_kw(decorator).unwrap_or_else(|| vec!["GET".to_string()]);
+            return Some(RouteInfo { methods, path, framework: Some("flask".to_string()) });
+        }
+        if METHOD_ATTRS.contains(&attr) {
+            return Some(RouteInfo {
+                methods: vec![attr.to_uppercase()],
+                path,
+                framework: Some("fastapi".to_string()),
+            });
+        }
+    }
+    None
+}
+
+/// A route handler's line span and routing metadata, used to stamp any finding
+/// (from any analyzer) that falls inside it.
+#[derive(Debug, Clone)]
+pub struct HandlerSpan {
+    pub start: usize,
+    pub end: usize,
+    pub methods: Vec<String>,
+    pub path: Option<String>,
+    pub framework: Option<String>,
+    pub entry_params: Vec<String>,
+    pub handler_line: usize,
+}
+
+/// Walk a module AST and collect every route-decorated function's span. Recurses
+/// into class and nested-function bodies so method handlers are found too.
+pub fn collect_handlers(ast: &AstNode) -> Vec<HandlerSpan> {
+    let mut out = Vec::new();
+    collect_handlers_rec(ast, &mut out);
+    out
+}
+
+fn collect_handlers_rec(node: &AstNode, out: &mut Vec<HandlerSpan>) {
+    if node.node_type == "FunctionDef" || node.node_type == "AsyncFunctionDef" {
+        if let Some(route) = extract_route(node) {
+            let start = node.lineno.max(0) as usize;
+            let end = if node.end_lineno >= node.lineno { node.end_lineno as usize } else { usize::MAX };
+            let entry = extract_cli_tainted_params(node).http;
+            out.push(HandlerSpan {
+                start,
+                end,
+                methods: route.methods,
+                path: route.path,
+                framework: route.framework,
+                entry_params: entry,
+                handler_line: start,
+            });
+        }
+    }
+    for children in node.children.values() {
+        for child in children {
+            collect_handlers_rec(child, out);
+        }
+    }
+}
+
+/// The innermost handler span containing `line`, if any.
+pub fn handler_for_line<'a>(spans: &'a [HandlerSpan], line: usize) -> Option<&'a HandlerSpan> {
+    spans
+        .iter()
+        .filter(|s| s.start <= line && line <= s.end)
+        .max_by_key(|s| s.start)
 }
 
 fn report_issue(ruleset: &RuleSet, vuln_id: &str, file_path: &str, stmt: &AstNode, content: &str, issues: &mut Vec<Issue>) {
