@@ -73,6 +73,10 @@ def verify_findings(
             outcomes.append(Outcome.not_reproduced(f.fingerprint or "", f.vuln_class.value, f"sandbox failed: {e}"))
         return outcomes
 
+    # Recover the real request parameter names from each handler's source so the
+    # verifier injects at the actual parameter, not only guessed common names.
+    _augment_entry_params(verifiable, Path(project_dir))
+
     marker: Optional[MarkerService] = None
     if any(f.vuln_class in _MARKER_CLASSES for f in verifiable):
         marker = MarkerService().start()
@@ -86,6 +90,27 @@ def verify_findings(
         if marker is not None:
             marker.stop()
     return outcomes
+
+
+def _augment_entry_params(findings: list[Finding], project_dir: Path) -> None:
+    """Read each handler's source and add the request parameter names it uses to
+    the finding's route, so the verifier injects at the real parameter first."""
+    from .plan import extract_request_params
+
+    cache: dict[str, str] = {}
+    for f in findings:
+        if f.route is None:
+            continue
+        path = str(project_dir / f.file_path)
+        if path not in cache:
+            try:
+                cache[path] = Path(path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                cache[path] = ""
+        names = extract_request_params(cache[path], f.route.handler_line)
+        for n in names:
+            if n not in f.route.entry_params:
+                f.route.entry_params.append(n)
 
 
 def outcomes_to_report(outcomes: list[Outcome]) -> dict:

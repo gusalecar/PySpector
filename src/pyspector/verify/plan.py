@@ -226,6 +226,38 @@ def _yaml_callback_payload(callback_url: str) -> str:
     return "!!python/object/apply:os.system\n- " + repr(cmd) + "\n"
 
 
+import re as _re
+
+# Request accessors whose string key names an attacker-controlled parameter.
+_REQUEST_PARAM_RE = _re.compile(
+    r"request\.(?:args|form|values|json|cookies|headers|GET|POST|data)"
+    r"(?:\.get)?\(\s*['\"]([^'\"]+)['\"]"
+    r"|request\.(?:args|form|values|GET|POST)\[\s*['\"]([^'\"]+)['\"]\s*\]"
+)
+
+
+def extract_request_params(source: str, handler_line: Optional[int], window: int = 60) -> list[str]:
+    """Scan a handler's body for the names it reads from the request.
+
+    This recovers the actual query/form/body parameter names (``request.args.get
+    ("nombre")``) that the static finding does not carry, so the verifier injects
+    at the real parameter instead of guessing common names.
+    """
+    if not source:
+        return []
+    lines = source.splitlines()
+    if handler_line and 1 <= handler_line <= len(lines):
+        segment = "\n".join(lines[handler_line - 1: handler_line - 1 + window])
+    else:
+        segment = source
+    names: list[str] = []
+    for m in _REQUEST_PARAM_RE.finditer(segment):
+        name = m.group(1) or m.group(2)
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 def _candidate_points(finding: Finding) -> list[InjectionPoint]:
     """Ordered injection points for a finding's route.
 
