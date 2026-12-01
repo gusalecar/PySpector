@@ -82,6 +82,19 @@ def propose_deterministic(finding: Finding, source: str, book: Book) -> list[Fix
     return candidates
 
 
+def _relativize(file_path: str, project_dir: Path) -> Path:
+    """Return *file_path* relative to *project_dir*. The scanner emits absolute
+    paths; joining an absolute path onto the isolated copy root would escape it
+    and patch the original checkout, so always reduce to a path inside the copy."""
+    p = Path(file_path)
+    if p.is_absolute():
+        try:
+            return p.relative_to(Path(project_dir).resolve())
+        except ValueError:
+            return Path(p.name)
+    return p
+
+
 def _sink_callee(code: str) -> str:
     code = code.strip()
     if "(" in code:
@@ -102,7 +115,10 @@ class FixHarness:
         work = Path(tempfile.mkdtemp(prefix="pyspx-fix-"))
         copy_root = work / "checkout"
         shutil.copytree(self.project_dir, copy_root, symlinks=True)
-        target = copy_root / candidate.file_path
+        # The finding's file path may be absolute; make it relative to the
+        # checkout so the patch lands inside the isolated COPY, never the original.
+        rel = _relativize(candidate.file_path, self.project_dir)
+        target = copy_root / rel
         if not target.exists():
             shutil.rmtree(work, ignore_errors=True)
             return FixResult(FixStatus.INCONCLUSIVE, f"patched file {candidate.file_path} not found", candidate)

@@ -58,15 +58,27 @@ class ProcessResult:
 
 def scan_with_cli(checkout: Path, pyspector_bin: str = "pyspector",
                   severity: str = "HIGH") -> dict:
-    """Run the real scanner and parse its JSON report."""
-    res = subprocess.run(
-        [pyspector_bin, "scan", str(checkout), "-f", "json", "-s", severity],
-        capture_output=True, text=True,
-    )
+    """Run the real scanner and parse its JSON report.
+
+    Writes the report to a file with ``-o`` so the CLI's ASCII banner (printed to
+    stdout) cannot corrupt the JSON.
+    """
+    with tempfile.NamedTemporaryFile("r", suffix=".json", delete=False) as tf:
+        out_path = tf.name
     try:
-        return json.loads(res.stdout)
-    except json.JSONDecodeError:
+        subprocess.run(
+            [pyspector_bin, "scan", str(checkout), "-f", "json", "-s", severity,
+             "-o", out_path, "--msg=False"],
+            capture_output=True, text=True,
+        )
+        return json.loads(Path(out_path).read_text())
+    except (json.JSONDecodeError, OSError):
         return {"issues": []}
+    finally:
+        try:
+            Path(out_path).unlink()
+        except OSError:
+            pass
 
 
 def process_checkout(

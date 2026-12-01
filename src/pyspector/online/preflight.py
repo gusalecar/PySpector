@@ -59,7 +59,9 @@ def run_preflight(need_satori: bool = True, need_docker: bool = False,
                   satori: Optional[SatoriClient] = None) -> Preflight:
     pf = Preflight()
     pf.checks.append(_tool_ok("git"))
-    pf.checks.append(_tool_ok(pyspector_bin))
+    # The scanner CLI is a click group without a top-level --version, so probe it
+    # with --help (exit 0) to confirm it is installed and runnable.
+    pf.checks.append(_tool_ok(pyspector_bin, "--help"))
     # gh and docker are optional helpers.
     gh = _tool_ok("gh", "--version"); gh.required = False
     pf.checks.append(gh)

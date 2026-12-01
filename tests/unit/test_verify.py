@@ -339,6 +339,22 @@ def test_fix_harness_accepts_a_real_fix(ssti_only_app):
     assert res.staged is not None and res.staged.recipe.proven == 1
 
 
+def test_fix_harness_never_mutates_the_original_checkout(ssti_only_app):
+    """Regression: an absolute finding path must patch the isolated COPY, never
+    the original source under analysis."""
+    pytest.importorskip("flask")
+    from pyspector.verify.fix import FixCandidate, FixHarness
+    original = (ssti_only_app / "app.py").read_text()
+    f = _finding("SSTI001", "/greet")
+    f.fingerprint = "ssti"
+    # Absolute path, as the scanner emits.
+    abs_path = str((ssti_only_app / "app.py").resolve())
+    FixHarness(ssti_only_app).validate(
+        f, FixCandidate(file_path=abs_path, new_content=SSTI_FIX, recipe_id="r"),
+    )
+    assert (ssti_only_app / "app.py").read_text() == original, "harness mutated the original checkout"
+
+
 def test_fix_harness_rejects_noop_fix(ssti_only_app):
     pytest.importorskip("flask")
     from pyspector.verify.fix import FixCandidate, FixHarness
