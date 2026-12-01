@@ -317,3 +317,39 @@ def test_mine_contact_empty_when_no_channel(tmp_path):
     (tmp_path / "README.md").write_text("just a readme, no contact")
     emails, policy = mine_contact(tmp_path)
     assert emails == [] and policy is None
+
+
+# ── resumable state + dedup ──────────────────────────────────────────────────
+
+def test_state_roundtrip_and_atomic(tmp_path):
+    from pyspector.online.state import OnlineState
+    s = OnlineState.load(tmp_path / "st.json")
+    s.record_synced("key1", "owner/repo", "rev", 2)
+    s.blacklist_repo("owner/repo")
+    s.record_processed("owner/repo", "rev")
+    s.save()
+    s2 = OnlineState.load(tmp_path / "st.json")
+    assert s2.is_synced("key1")
+    assert s2.is_blacklisted("owner/repo")
+    assert s2.was_processed("owner/repo", "rev")
+
+
+def test_state_blacklist_is_casefolded(tmp_path):
+    from pyspector.online.state import OnlineState
+    s = OnlineState(tmp_path / "s.json")
+    s.blacklist_repo("Owner/Repo")
+    assert s.is_blacklisted("owner/repo")
+
+
+def test_state_corrupt_file_resets(tmp_path):
+    from pyspector.online.state import OnlineState
+    (tmp_path / "bad.json").write_text("{ not valid json")
+    s = OnlineState.load(tmp_path / "bad.json")
+    assert s.synced == {} and s.blacklist == set()
+
+
+def test_dedup_same_evidence_same_key():
+    # The same proven report must map to the same sync key across runs.
+    from pyspector.online.satori import sync_key
+    issues = [{"fingerprint": "a", "decision": "publish_unfixed"}]
+    assert sync_key("owner/repo", "rev", issues) == sync_key("owner/repo", "rev", issues)

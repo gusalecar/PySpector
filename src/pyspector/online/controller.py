@@ -137,6 +137,8 @@ class OnlineOptions:
     require_contact_channel: bool = True
     sync_to_satori: bool = True
     push_recipes: bool = False
+    # Durable, resumable state (dedup + blacklist). Defaults next to the corpus.
+    state_file: Optional[Path] = None
     log: Callable[[str], None] = print
 
 
@@ -147,22 +149,29 @@ def run_pass(opts: OnlineOptions) -> dict:
     the pass. Only dynamically proven (and, when enabled, peer-approved) findings
     are privately synchronized to Satori and only proven recipes are promoted.
     """
+    from .contact import mine_contact
     from .discover import discover
     from .evolve import promote_staged, release
     from .github import GitHubClient
     from .peer_review import review_outcome
-    from .satori import SatoriClient
+    from .satori import SatoriClient, sync_key as compute_sync_key
+    from .state import OnlineState
 
     book = Book(opts.corpus_root)
     gh = GitHubClient()
     satori = SatoriClient()
-    summary = {"repos": 0, "verified": 0, "published": 0, "recipes_promoted": 0, "skipped": []}
+    state_path = opts.state_file or (opts.corpus_root.parent / "online-state.json")
+    state = OnlineState.load(state_path)
+    summary = {"repos": 0, "verified": 0, "published": 0, "recipes_promoted": 0,
+               "skipped": [], "resumed_duplicates": 0}
     all_staged: list[StagedRecipe] = []
-
-    from .contact import mine_contact
 
     for cand in discover(gh, days=opts.days, limit=opts.limit):
         summary["repos"] += 1
+        # Resume: a repository already reported on a prior pass is skipped.
+        if state.is_blacklisted(cand.full_name):
+            summary["skipped"].append({"repo": cand.full_name, "reason": "already-reported"})
+            continue
         if opts.require_contact_channel:
             cand.security_advisories = gh.security_advisories_enabled(cand.full_name)
         work = Path(tempfile.mkdtemp(prefix="pyspx-online-"))
@@ -204,20 +213,29 @@ def run_pass(opts: OnlineOptions) -> dict:
 
             if publishable and opts.sync_to_satori:
                 report = result.verified_report()
-                tags = {
-                    "security_advisories": "enabled" if cand.security_advisories else "unknown",
-                }
-                if cand.contact_emails:
-                    tags["repository_contact_emails"] = ",".join(cand.contact_emails)
-                if cand.security_policy_url:
-                    tags["security_policy_url"] = cand.security_policy_url
-                sok, key, out = satori.sync(report, cand.full_name, revision, tags)
-                if sok:
-                    summary["published"] += len(publishable)
+                key = compute_sync_key(cand.full_name, revision, report.get("issues", []))
+                if state.is_synced(key):
+                    # Exact same proven evidence already reported — idempotent no-op.
+                    summary["resumed_duplicates"] += 1
                 else:
-                    summary["skipped"].append({"repo": cand.full_name, "reason": f"satori-sync-failed: {out[:200]}"})
+                    tags = {
+                        "security_advisories": "enabled" if cand.security_advisories else "unknown",
+                    }
+                    if cand.contact_emails:
+                        tags["repository_contact_emails"] = ",".join(cand.contact_emails)
+                    if cand.security_policy_url:
+                        tags["security_policy_url"] = cand.security_policy_url
+                    sok, synced_key, out = satori.sync(report, cand.full_name, revision, tags)
+                    if sok:
+                        summary["published"] += len(publishable)
+                        state.record_synced(synced_key, cand.full_name, revision, len(publishable))
+                        state.blacklist_repo(cand.full_name)
+                    else:
+                        summary["skipped"].append({"repo": cand.full_name, "reason": f"satori-sync-failed: {out[:200]}"})
 
             all_staged.extend(result.staged_recipes)
+            state.record_processed(cand.full_name, revision)
+            state.save()  # persist after each repo so the pass is resumable
         except Exception as e:  # isolate per-repo failures
             summary["skipped"].append({"repo": cand.full_name, "reason": f"error: {e}"})
         finally:
