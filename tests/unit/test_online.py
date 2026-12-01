@@ -353,3 +353,56 @@ def test_dedup_same_evidence_same_key():
     from pyspector.online.satori import sync_key
     issues = [{"fingerprint": "a", "decision": "publish_unfixed"}]
     assert sync_key("owner/repo", "rev", issues) == sync_key("owner/repo", "rev", issues)
+
+
+# ── recipe promotion attestation gate ────────────────────────────────────────
+
+def _staged(fp="fp1"):
+    from pyspector.verify.recipe import Recipe, StagedRecipe, STAGE_SCHEMA_VERSION
+    return StagedRecipe(STAGE_SCHEMA_VERSION, fp,
+                        Recipe(id="r-"+fp, vuln_class="ssti", proven=1, offered=1))
+
+
+def _verdict(fp, decision):
+    from pyspector.online.peer_review import Verdict
+    return Verdict(fp, "real", ["confidentiality"], decision)
+
+
+def test_promote_requires_attestation_when_gated(tmp_path):
+    from pyspector.online.evolve import promote_staged
+    from pyspector.verify.recipe import Book
+    # No attestation but gate on -> refused.
+    r = promote_staged(_staged(), Book(tmp_path), attestation=None, require_attestation=True)
+    assert not r.created and "no peer-review attestation" in r.reason
+
+
+def test_promote_refused_on_fingerprint_mismatch(tmp_path):
+    from pyspector.online.evolve import promote_staged
+    from pyspector.verify.recipe import Book
+    r = promote_staged(_staged("fpA"), Book(tmp_path),
+                       attestation=_verdict("fpB", "publish_fixed"), require_attestation=True)
+    assert not r.created and "fingerprint mismatch" in r.reason
+
+
+def test_promote_refused_when_not_publish_fixed(tmp_path):
+    from pyspector.online.evolve import promote_staged
+    from pyspector.verify.recipe import Book
+    r = promote_staged(_staged("fp1"), Book(tmp_path),
+                       attestation=_verdict("fp1", "publish_unfixed"), require_attestation=True)
+    assert not r.created and "did not approve a fix" in r.reason
+
+
+def test_promote_succeeds_with_valid_attestation(tmp_path):
+    from pyspector.online.evolve import promote_staged
+    from pyspector.verify.recipe import Book
+    r = promote_staged(_staged("fp1"), Book(tmp_path),
+                       attestation=_verdict("fp1", "publish_fixed"), require_attestation=True)
+    assert r.created
+
+
+def test_promote_ungated_still_proven_only(tmp_path):
+    # With the gate off, proven recipes promote as before (no attestation needed).
+    from pyspector.online.evolve import promote_staged
+    from pyspector.verify.recipe import Book
+    r = promote_staged(_staged("fp1"), Book(tmp_path), require_attestation=False)
+    assert r.created

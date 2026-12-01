@@ -25,10 +25,27 @@ class PromotionResult:
     reason: str = ""
 
 
-def promote_staged(staged: StagedRecipe, book: Book) -> PromotionResult:
-    """Merge a proven staged recipe into the corpus (idempotently by id)."""
+def promote_staged(staged: StagedRecipe, book: Book, attestation=None,
+                   require_attestation: bool = False) -> PromotionResult:
+    """Merge a proven staged recipe into the corpus (idempotently by id).
+
+    When *require_attestation* is set (peer review enabled), the recipe is only
+    promoted if an independent peer-review verdict approved it: the verdict must
+    be bound to the same finding fingerprint and carry ``publish_fixed`` (i.e. a
+    real exploit AND a proven fix). This is the gate that stops a recipe reaching
+    the shared corpus on the scanner's say-so alone.
+    """
     if staged.recipe.proven < 1:
         return PromotionResult(staged.recipe.id, None, False, "recipe not proven")
+    if require_attestation:
+        if attestation is None:
+            return PromotionResult(staged.recipe.id, None, False, "no peer-review attestation")
+        fp = getattr(attestation, "fingerprint", None)
+        if fp != staged.source_fingerprint:
+            return PromotionResult(staged.recipe.id, None, False, "attestation fingerprint mismatch")
+        if not getattr(attestation, "promotes_recipe", False):
+            return PromotionResult(staged.recipe.id, None, False,
+                                   "peer review did not approve a fix (decision != publish_fixed)")
     existing = {r.id: r for r in book.lookup(staged.recipe.vuln_class, limit=1000)}
     if staged.recipe.id in existing:
         cur = existing[staged.recipe.id]

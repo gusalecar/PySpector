@@ -165,6 +165,7 @@ def run_pass(opts: OnlineOptions) -> dict:
     summary = {"repos": 0, "verified": 0, "published": 0, "recipes_promoted": 0,
                "skipped": [], "resumed_duplicates": 0}
     all_staged: list[StagedRecipe] = []
+    verdicts_by_fp: dict = {}  # finding fingerprint -> peer-review Verdict
 
     for cand in discover(gh, days=opts.days, limit=opts.limit):
         summary["repos"] += 1
@@ -207,6 +208,7 @@ def run_pass(opts: OnlineOptions) -> dict:
                 approved = []
                 for o in result.verified:
                     verdict = review_outcome(o)
+                    verdicts_by_fp[o.finding_fingerprint] = verdict
                     if verdict.publishable:
                         approved.append(o)
                 publishable = approved
@@ -243,9 +245,12 @@ def run_pass(opts: OnlineOptions) -> dict:
 
             shutil.rmtree(work, ignore_errors=True)
 
-    # Drain: promote recipes and cut a release.
+    # Drain: promote recipes and cut a release. When peer review is required, a
+    # recipe is promoted only with a matching publish_fixed verdict.
     for staged in all_staged:
-        pr = promote_staged(staged, book)
+        attestation = verdicts_by_fp.get(staged.source_fingerprint)
+        pr = promote_staged(staged, book, attestation=attestation,
+                            require_attestation=opts.require_peer_review)
         if pr.created:
             summary["recipes_promoted"] += 1
     if opts.evolve_root is not None and summary["recipes_promoted"]:
