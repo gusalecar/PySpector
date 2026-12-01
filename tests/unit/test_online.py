@@ -269,3 +269,51 @@ def test_claude_argv_is_restricted():
     assert "--no-session-persistence" in argv
     assert "--tools" in argv and "--disable-slash-commands" in argv
     assert "claude-opus" in joined
+
+
+# ── contact mining ───────────────────────────────────────────────────────────
+
+def test_mine_contact_from_security_txt(tmp_path):
+    from pyspector.online.contact import mine_contact
+    (tmp_path / ".well-known").mkdir()
+    (tmp_path / ".well-known" / "security.txt").write_text(
+        "Contact: mailto:security@acme.io\nContact: https://acme.io/report\nExpires: 2030-01-01T00:00:00Z\n"
+    )
+    emails, policy = mine_contact(tmp_path)
+    assert "security@acme.io" in emails
+
+
+def test_mine_contact_from_security_md_and_policy_url(tmp_path):
+    from pyspector.online.contact import mine_contact
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "SECURITY.md").write_text(
+        "# Security\nReport issues to secteam@acme.io. Do not open a public issue.\n"
+    )
+    emails, policy = mine_contact(tmp_path)
+    assert "secteam@acme.io" in emails
+    assert policy == ".github/SECURITY.md"
+
+
+def test_mine_contact_from_pyproject(tmp_path):
+    from pyspector.online.contact import mine_contact
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nauthors = [{name = "A", email = "maint@acme.io"}]\n'
+    )
+    emails, _ = mine_contact(tmp_path)
+    assert "maint@acme.io" in emails
+
+
+def test_mine_contact_filters_placeholders(tmp_path):
+    from pyspector.online.contact import mine_contact
+    (tmp_path / "SECURITY.md").write_text(
+        "Email you@example.com or your-email@yourdomain.com or noreply@github.com\n"
+    )
+    emails, _ = mine_contact(tmp_path)
+    assert emails == []  # all placeholders filtered
+
+
+def test_mine_contact_empty_when_no_channel(tmp_path):
+    from pyspector.online.contact import mine_contact
+    (tmp_path / "README.md").write_text("just a readme, no contact")
+    emails, policy = mine_contact(tmp_path)
+    assert emails == [] and policy is None

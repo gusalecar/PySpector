@@ -159,15 +159,12 @@ def run_pass(opts: OnlineOptions) -> dict:
     summary = {"repos": 0, "verified": 0, "published": 0, "recipes_promoted": 0, "skipped": []}
     all_staged: list[StagedRecipe] = []
 
+    from .contact import mine_contact
+
     for cand in discover(gh, days=opts.days, limit=opts.limit):
         summary["repos"] += 1
-        # Contactability gate.
         if opts.require_contact_channel:
             cand.security_advisories = gh.security_advisories_enabled(cand.full_name)
-            reason = cand.contact_skip_reason()
-            if reason:
-                summary["skipped"].append({"repo": cand.full_name, "reason": reason})
-                continue
         work = Path(tempfile.mkdtemp(prefix="pyspx-online-"))
         checkout = work / "repo"
         try:
@@ -175,6 +172,19 @@ def run_pass(opts: OnlineOptions) -> dict:
             if not ok:
                 summary["skipped"].append({"repo": cand.full_name, "reason": f"clone-failed: {revision}"})
                 continue
+            # Contact preflight: mine a channel from the checkout, then gate. A
+            # repo with no PVR and no email is released before analysis.
+            emails, policy = mine_contact(checkout)
+            cand.contact_emails = emails
+            if policy:
+                cand.security_policy_url = (
+                    f"https://github.com/{cand.full_name}/blob/{cand.default_branch}/{policy}"
+                )
+            if opts.require_contact_channel:
+                reason = cand.contact_skip_reason()
+                if reason:
+                    summary["skipped"].append({"repo": cand.full_name, "reason": reason})
+                    continue
             result = process_checkout(
                 checkout, cand.full_name, revision,
                 scan_fn=lambda c: scan_with_cli(c, opts.pyspector_bin, opts.severity),
